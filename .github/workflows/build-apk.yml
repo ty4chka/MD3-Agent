@@ -32,6 +32,8 @@ jobs:
           java-version: "17"
       - name: Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-37 build-tools;37.0.0
       - name: Gradle (с кэшем)
         uses: gradle/actions/setup-gradle@v4
       - name: Build
