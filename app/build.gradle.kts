@@ -18,7 +18,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "dev.huecoder.md3agent"
+        applicationId = "dev.huecoder.md3agent.fork"
         minSdk = 29
         targetSdk = 36
         versionCode = 13
