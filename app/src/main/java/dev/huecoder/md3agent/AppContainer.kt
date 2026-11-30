@@ -1,6 +1,10 @@
 package dev.huecoder.md3agent
 
 import android.content.Context
+import dev.huecoder.md3agent.agents.*
+import dev.huecoder.md3agent.plugins.PluginHost
+import dev.huecoder.md3agent.tools.TaskStatusTool
+import dev.huecoder.md3agent.tools.TaskTool
 import dev.huecoder.md3agent.data.files.ChatSentFiles
 import dev.huecoder.md3agent.data.files.FileLibrary
 import dev.huecoder.md3agent.data.files.RemovalFallback
@@ -195,6 +199,10 @@ class AppContainer(context: Context) {
     private val mcpOAuth = McpOAuth(httpClients::current)
     val mcpSignIn = McpSignIn(mcpOAuth, settings)
     val mcp = McpToolbox(httpClients, attachments, prompts, mcpOAuth, ::saveMcpSession, applicationScope)
+    val subAgents = SubAgents(appContext.filesDir)
+    val taskBoard = TaskBoard(applicationScope)
+    val agentRunner = AgentRunner(completions, subAgents, taskBoard, settings)
+    val pluginHost = PluginHost(appContext, httpClients)
 
     val tools = ToolRegistry(
         listOf(
@@ -233,10 +241,15 @@ class AppContainer(context: Context) {
             ReadChatTool(chats),
             SearchMessagesTool(chats),
             ExportChatTool(chats, deviceFiles),
+            TaskTool(agentRunner, taskBoard, subAgents),
+            TaskStatusTool(taskBoard),
         ),
-        sources = listOf(mcp),
+        sources = listOf(mcp, pluginHost),
         overflow = ToolOutputOverflow(File(shellAccess.workspace, ToolOutputOverflow.DIRECTORY)),
+        plugins = pluginHost,
     )
+
+    init { agentRunner.registry = tools }
 
     private suspend fun saveMcpSession(serverId: String, session: McpOAuthSession) = settings.updateTools { tools ->
         tools.copy(mcpServers = tools.mcpServers.map { if (it.id == serverId) it.copy(oauth = session) else it })
@@ -262,11 +275,13 @@ class AppContainer(context: Context) {
     val conversations = ConversationRunner(
         chats, settings, completions, systemPrompt, tools, attachments, approvals, prompts,
         modelCatalog, GeneratedImages(attachments, httpClients), memories, skills, applicationScope, deviceLock,
+        plugins = pluginHost, tasks = taskBoard,
     )
 
     private val incognitoConversations = ConversationRunner(
         incognitoChats, settings, completions, systemPrompt, tools, incognitoAttachments, approvals, prompts,
         modelCatalog, GeneratedImages(incognitoAttachments, httpClients), memories, skills, applicationScope, deviceLock, incognito = true,
+        plugins = pluginHost, tasks = taskBoard,
     )
 
     fun chatSpace(incognito: Boolean): ChatSpace =

@@ -2,6 +2,7 @@ package dev.huecoder.md3agent.tools
 
 import android.util.Log
 import dev.huecoder.md3agent.data.settings.ToolPermission
+import dev.huecoder.md3agent.plugins.PluginHost
 import dev.huecoder.md3agent.data.settings.ToolSettings
 import dev.huecoder.md3agent.llm.ToolCall
 import dev.huecoder.md3agent.llm.ToolSpec
@@ -12,6 +13,8 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.IOException
 
 interface ToolSource {
@@ -24,6 +27,7 @@ class ToolRegistry(
     private val builtIn: List<Tool>,
     private val sources: List<ToolSource> = emptyList(),
     private val overflow: ToolOutputOverflow? = null,
+    private val plugins: PluginHost? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val builtInByName = builtIn.associateBy { it.spec.name }
@@ -59,8 +63,13 @@ class ToolRegistry(
             )
         val arguments = parseArguments(call.arguments)
             ?: return ToolOutcome.error("Arguments are not a JSON object: ${call.arguments.take(ARGUMENT_PREVIEW_CHARS)}")
-        return try {
-            withTimeout(tool.timeoutMs) { tool.execute(arguments, settings, context) }
+        val effective = when (val hook = plugins?.beforeToolCall(call.name, arguments)) {
+            is PluginHost.ToolHookResult.Blocked -> return ToolOutcome.error(hook.reason)
+            is PluginHost.ToolHookResult.Proceed -> hook.input
+            null -> arguments
+        }
+        val outcome = try {
+            withTimeout(tool.timeoutMs) { tool.execute(effective, settings, context) }
         } catch (e: TimeoutCancellationException) {
             ToolOutcome.error("Tool did not respond within ${tool.timeoutMs / MS_PER_SECOND} s")
         } catch (e: CancellationException) {
@@ -79,6 +88,12 @@ class ToolRegistry(
             Log.w(TAG, "Tool ${call.name} failed", e)
             ToolOutcome.error("Tool failed: ${e.message ?: e.javaClass.simpleName}")
         }
+        val transformed = plugins?.afterToolCall(call.name, effective, outcome.content, outcome.isError)
+        plugins?.emit("tool.executed", buildJsonObject {
+            put("tool", call.name)
+            put("is_error", outcome.isError)
+        })
+        return transformed?.let { outcome.copy(content = it) } ?: outcome
     }
 
     suspend fun awaitReady() = sources.forEach { it.awaitReady() }

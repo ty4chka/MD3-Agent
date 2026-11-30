@@ -1,0 +1,75 @@
+# Builds a debug APK for pushes to the fork's main/master branches or manually.
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MODULE: app
+  GRADLE_TASK: assembleDebug
+  APK_NAME: md3-agent-debug.apk
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Gradle (с кэшем)
+        uses: gradle/actions/setup-gradle@v4
+      - name: Build
+        run: |
+          set -o pipefail
+          if [ -f ./gradlew ]; then chmod +x ./gradlew; G=./gradlew; else G=gradle; fi
+          $G ":${MODULE}:${GRADLE_TASK}" --stacktrace -Dorg.gradle.jvmargs=-Xmx4g 2>&1 | tee build.log
+      - name: Collect APK
+        run: |
+          APK=$(find . -path "*/build/outputs/apk/*" -name "*.apk" ! -name "*androidTest*" | head -n1)
+          test -n "$APK" || { echo "APK not found"; exit 1; }
+          mkdir -p dist
+          cp "$APK" "dist/${APK_NAME}"
+          ls -lh dist
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: md3-agent-debug-${{ github.sha }}
+          path: dist/${{ env.APK_NAME }}
+      - name: Publish rolling release "latest"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest "dist/${APK_NAME}" \
+            --title "Latest build" \
+            --notes "Commit ${GITHUB_SHA::7}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}" \
+            --prerelease --target "$GITHUB_SHA"
+          {
+            echo "### APK готов"
+            echo "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/latest/${APK_NAME}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            build.log
+            **/build/reports/**
+          if-no-files-found: ignore

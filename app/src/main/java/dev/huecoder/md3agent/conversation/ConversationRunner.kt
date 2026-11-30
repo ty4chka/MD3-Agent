@@ -1,5 +1,8 @@
 package dev.huecoder.md3agent.conversation
 
+import dev.huecoder.md3agent.agents.TaskBoard
+import dev.huecoder.md3agent.plugins.PluginHost
+
 import dev.huecoder.md3agent.ui.text.QuoteMarks
 import android.util.Log
 import dev.huecoder.md3agent.data.attachments.Attachment
@@ -89,6 +92,8 @@ class ConversationRunner(
     private val gate: ToolGate = ToolGate.Open,
     private val incognito: Boolean = false,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val plugins: PluginHost? = null,
+    private val tasks: TaskBoard? = null,
 ) {
     private val jobs = ConcurrentHashMap<String, Job>()
     private val titler = ChatTitler(chats, completions, catalog)
@@ -110,6 +115,11 @@ class ConversationRunner(
     init {
         scope.launch { chats.recoverInterruptedStreams() }
         scope.launch { background.finished.collect(::receiveBackgroundReport) }
+        tasks?.let { board -> scope.launch { board.finished.collect(::receiveTaskReport) } }
+    }
+
+    private suspend fun receiveTaskReport(task: TaskBoard.Task) {
+        if (chats.chat(task.chatId) != null) send(task.chatId, task.reportText, emptyList())
     }
 
     private suspend fun receiveBackgroundReport(report: BackgroundCommands.Report) {
@@ -346,6 +356,7 @@ class ConversationRunner(
     }
 
     private suspend fun isApproved(chatId: String, round: StreamingDraft, call: ToolCall, settings: ToolSettings): Boolean {
+        plugins?.permissionDecision(call.name, call.arguments)?.let { return it }
         if (tools.permission(call.name, settings) != ToolPermission.ASK || approvals.isAllowedForSession(chatId, call.name)) return true
         publish(chatId, round.copy(awaitingCallId = call.id))
         return approvals.request(chatId, call)
@@ -358,7 +369,7 @@ class ConversationRunner(
         }
         return TurnAssembler.assemble(systemPrompt.render(
                 agent,
-                tools.promptNotes(toolSettings),
+                tools.promptNotes(toolSettings) + plugins.chatPromptAdditions(),
                 if (gate.privateContextAllowed()) memories.instant() else emptyList(),
                 activeSkills(toolSettings),
                 layer = PromptLayer.text(family),

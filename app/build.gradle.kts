@@ -103,6 +103,7 @@ dependencies {
     implementation(libs.datastore.preferences)
 
     implementation(libs.kotlinx.serialization.json)
+    implementation("org.mozilla:rhino:1.7.15")
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
     implementation(libs.okhttp.dnsoverhttps)
