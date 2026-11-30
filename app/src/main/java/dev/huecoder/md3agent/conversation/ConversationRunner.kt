@@ -369,7 +369,7 @@ class ConversationRunner(
         }
         return TurnAssembler.assemble(systemPrompt.render(
                 agent,
-                tools.promptNotes(toolSettings) + plugins.chatPromptAdditions(),
+                tools.promptNotes(toolSettings) + (plugins?.chatPromptAdditions() ?: ""),
                 if (gate.privateContextAllowed()) memories.instant() else emptyList(),
                 activeSkills(toolSettings),
                 layer = PromptLayer.text(family),
