@@ -16,10 +16,18 @@ import dev.huecoder.md3agent.llm.models.ReasoningEffort
 import dev.huecoder.md3agent.tools.ToolContext
 import dev.huecoder.md3agent.tools.ToolOutcome
 import dev.huecoder.md3agent.tools.ToolRegistry
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+/** Nesting level of the running sub-agent; lets the task tool compute the depth of nested launches. */
+class SubAgentDepth(val depth: Int) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<SubAgentDepth>
+}
 
 class AgentRunner(
     private val completions: ChatCompletionClient,
@@ -37,6 +45,17 @@ class AgentRunner(
         parentContext: ToolContext?,
         depth: Int,
         taskId: String? = null,
+    ): TaskResult = withContext(SubAgentDepth(depth)) {
+        runLoop(spec, task, parentChatId, parentContext, depth, taskId)
+    }
+
+    private suspend fun runLoop(
+        spec: SubAgentSpec,
+        task: String,
+        parentChatId: String,
+        parentContext: ToolContext?,
+        depth: Int,
+        taskId: String?,
     ): TaskResult {
         val tools = registry ?: return TaskResult("", error = "Orchestrator is not wired to a tool registry")
         if (depth > MAX_DEPTH) return TaskResult("", error = "Sub-agent nesting is deeper than $MAX_DEPTH levels")

@@ -18,7 +18,8 @@ object PluginJs {
                 "if (typeof fn !== 'function') return null; " +
                 "var out = fn(JSON.parse(__input)); " +
                 "return (out === undefined || out === null) ? null : JSON.stringify(out);"
-            return cx.evaluateString(scope, "(function(){ $body })()", "hook:$hook", 1, null) as? String
+            val result = cx.evaluateString(scope, "(function(){ $body })()", "hook:$hook", 1, null)
+            return (result as? CharSequence)?.toString()
         } finally {
             Context.exit()
         }

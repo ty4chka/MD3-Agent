@@ -1,11 +1,13 @@
 package dev.huecoder.md3agent.tools
 
 import dev.huecoder.md3agent.agents.AgentRunner
+import dev.huecoder.md3agent.agents.SubAgentDepth
 import dev.huecoder.md3agent.agents.SubAgents
 import dev.huecoder.md3agent.agents.TaskBoard
 import dev.huecoder.md3agent.data.settings.ToolSettings
 import dev.huecoder.md3agent.llm.ToolSpec
 import kotlinx.serialization.json.JsonObject
+import kotlin.coroutines.coroutineContext
 
 class TaskTool(
     private val runner: AgentRunner,
@@ -38,14 +40,15 @@ class TaskTool(
         val spec = subAgents.resolve(agentId) ?: return ToolOutcome.error(
             "No sub-agent named \"$agentId\". Available: ${subAgents.all().joinToString { it.id }}.",
         )
+        val depth = (coroutineContext[SubAgentDepth]?.depth ?: 0) + 1
         return when (arguments.optionalString("mode") ?: MODE_SYNC) {
             MODE_SYNC -> {
-                val result = runner.run(spec, task, context.chatId, context, depth = 1)
+                val result = runner.run(spec, task, context.chatId, context, depth = depth)
                 result.error?.let { return ToolOutcome.error("Sub-agent \"${spec.id}\" failed: $it") }
                 ToolOutcome(reportOf(spec, result))
             }
             MODE_BACKGROUND -> {
-                val id = board.launch(runner, spec, task, arguments.optionalString("description").orEmpty(), context.chatId, context)
+                val id = board.launch(runner, spec, task, arguments.optionalString("description").orEmpty(), context.chatId, context, depth)
                 ToolOutcome("Started background task $id with sub-agent \"${spec.id}\". " +
                     "Its report will arrive in this chat when finished; check progress with $TASK_STATUS_NAME.")
             }

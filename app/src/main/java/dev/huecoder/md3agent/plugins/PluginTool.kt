@@ -17,49 +17,49 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import kotlin.text.get
 
 class PluginTool(
     private val plugin: PluginHost.LoadedPlugin,
-    private val spec: PluginToolSpec,
+    private val toolSpec: PluginToolSpec,
     private val httpClients: HttpClientProvider,
 ) : Tool {
     private val json = Json { ignoreUnknownKeys = true }
 
     override val spec = ToolSpec(
-        name = spec.name,
-        description = spec.description.ifBlank { "Tool \"${spec.name}\" of the \"${plugin.manifest.name}\" plugin" },
+        name = toolSpec.name,
+        description = toolSpec.description.ifBlank { "Tool \"${toolSpec.name}\" of the \"${plugin.manifest.name}\" plugin" },
         parameters = buildSchema(),
     )
-    override val defaultPermission = spec.defaultPermission
-    override val timeoutMs = spec.timeoutMs
+    override val defaultPermission = toolSpec.defaultPermission
+    override val timeoutMs = toolSpec.timeoutMs
 
     override suspend fun execute(arguments: JsonObject, settings: ToolSettings): ToolOutcome = withContext(Dispatchers.IO) {
-        val missing = spec.params.filter { it.value.required && arguments.optionalString(it.key) == null }.keys
+        val missing = toolSpec.params.filter { it.value.required && arguments.optionalString(it.key) == null }.keys
         if (missing.isNotEmpty()) throw ToolArgumentException("Missing parameter(s): ${missing.joinToString()}")
-        val url = substitute(spec.url, arguments)
-        val bodyText = substitute(spec.body, arguments).takeIf { it.isNotBlank() && spec.method.uppercase() != "GET" }
+        val url = substitute(toolSpec.url, arguments)
+        val method = toolSpec.method.uppercase()
+        val bodyText = substitute(toolSpec.body, arguments).takeIf { it.isNotBlank() && method != "GET" }
         val mediaType = "application/json; charset=utf-8".toMediaType()
-        val builder = Request.Builder().url(url).method(spec.method.uppercase(), bodyText?.toRequestBody(mediaType))
-        spec.headers.filter { it.name.isNotBlank() }.forEach { builder.header(substitute(it.name, arguments), substitute(it.value, arguments)) }
+        val requestBody = bodyText?.toRequestBody(mediaType)
+            ?: "".toRequestBody(mediaType).takeIf { method in BODY_METHODS }
+        val builder = Request.Builder().url(url).method(method, requestBody)
+        toolSpec.headers.filter { it.name.isNotBlank() }.forEach { builder.header(substitute(it.name, arguments), substitute(it.value, arguments)) }
         val response = httpClients.current().newCall(builder.build()).execute()
         response.use { resp ->
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) return@withContext ToolOutcome.error("HTTP ${resp.code}: ${text.take(ERROR_PREVIEW_CHARS)}")
-            ToolOutcome(extract(text).take(spec.maxChars.coerceAtLeast(200)))
+            ToolOutcome(extract(text).take(toolSpec.maxChars.coerceAtLeast(200)))
         }
     }
 
     private fun extract(text: String): String {
-        if (spec.resultPath.isBlank()) return text
+        if (toolSpec.resultPath.isBlank()) return text
         val root = runCatching { json.parseToJsonElement(text) }.getOrNull() ?: return text
         var node = root
-        for (segment in spec.resultPath.split('.').map { it.trim() }.filter { it.isNotEmpty() }) {
+        for (segment in toolSpec.resultPath.split('.').map { it.trim() }.filter { it.isNotEmpty() }) {
             node = when (node) {
                 is JsonObject -> node[segment] ?: return text
                 is JsonArray -> node.getOrNull(segment.toIntOrNull() ?: return text) ?: return text
@@ -80,8 +80,8 @@ class PluginTool(
                 ?: match.value
         }
 
-    private fun buildSchema() = objectSchema(required = spec.params.filter { it.value.required }.keys.toList()) {
-        spec.params.forEach { (name, param) ->
+    private fun buildSchema() = objectSchema(required = toolSpec.params.filter { it.value.required }.keys.toList()) {
+        toolSpec.params.forEach { (name, param) ->
             when (param.type.lowercase()) {
                 "boolean" -> booleanProperty(name, param.description)
                 "integer", "number" -> stringProperty(name, param.description.ifBlank { "integer value" })
@@ -93,5 +93,6 @@ class PluginTool(
     companion object {
         private val PLACEHOLDER = Regex("\\{([A-Za-z0-9_.]+)\\}")
         private const val ERROR_PREVIEW_CHARS = 300
+        private val BODY_METHODS = setOf("POST", "PUT", "PATCH")
     }
 }

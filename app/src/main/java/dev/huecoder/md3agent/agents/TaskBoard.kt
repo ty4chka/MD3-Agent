@@ -60,12 +60,13 @@ class TaskBoard(private val scope: CoroutineScope) {
         description: String,
         chatId: String,
         context: ToolContext?,
+        depth: Int = 1,
     ): String {
         val id = "task-${counter.incrementAndGet()}"
         val task = Task(id, spec.id, spec.name, description.ifBlank { prompt.take(120) }, prompt, chatId, background = true)
         _tasks.update { it + task }
         jobs[id] = scope.launch {
-            val result = runCatching { runner.run(spec, prompt, chatId, context, depth = 1, taskId = id) }
+            val result = runCatching { runner.run(spec, prompt, chatId, context, depth = depth, taskId = id) }
                 .getOrElse { TaskResult(report = "", error = it.message ?: it.javaClass.simpleName) }
             val wasCancelled = get(id)?.status == Status.CANCELLED
             if (!wasCancelled) {
@@ -99,7 +100,7 @@ class TaskBoard(private val scope: CoroutineScope) {
         copy(status = Status.CANCELLED, summary = "cancelled", finishedAt = System.currentTimeMillis())
     }
 
-    private fun update(id: String, transform: (Task) -> Task): Task? {
+    private fun update(id: String, transform: Task.() -> Task): Task? {
         var updated: Task? = null
         _tasks.update { list -> list.map { if (it.id == id) transform(it).also { t -> updated = t } else it } }
         return updated

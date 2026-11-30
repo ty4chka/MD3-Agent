@@ -1,4 +1,8 @@
-# Builds a debug APK for pushes to the fork's main/master branches or manually.
+# Положить в репо как: .github/workflows/build-apk.yml
+# Собирает debug-APK на каждый пуш в main/master (или вручную),
+# кладёт его в артефакты И в релиз "latest" — скачиваешь прямо с телефона.
+# Ссылка: https://github.com/<owner>/<repo>/releases/download/latest/md3-agent-debug.apk
+
 name: Build APK
 
 on:
@@ -7,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: write   # нужно для публикации релиза
 
 concurrency:
   group: build-apk-${{ github.ref }}
@@ -22,43 +26,106 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
       - name: JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
+
+      # Chaquopy (Python 3.13 в приложении) компилирует байткод; без Python только варнинг
+      - name: Python 3.13
+        uses: actions/setup-python@v5
         with:
-          packages: platform-tools platforms;android-37 build-tools;37.0.0
+          python-version: "3.13"
+
+      # setup-android не умеет ставить platforms;android-37, поэтому SDK ставим сами.
+      # Перебираем СТАРЫЕ cmdline-tools (12.0 -> 11.0 -> 10.0), потом то, что есть на раннере.
+      # Первый sdkmanager, который смог поставить платформу 37, побеждает.
+      - name: Android SDK (platform 37, старые cmdline-tools)
+        run: |
+          set -uo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/cmdtools" && cd "$RUNNER_TEMP/cmdtools"
+
+          CANDIDATES=()
+          for LONG in 11076708 10406996 9862592; do
+            if curl -fsSL -o "$LONG.zip" "https://dl.google.com/android/repository/commandlinetools-linux-${LONG}_latest.zip" \
+               && unzip -q -o "$LONG.zip" -d "$LONG"; then
+              CANDIDATES+=("$PWD/$LONG/cmdline-tools/bin/sdkmanager")
+            fi
+          done
+          [ -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ] && CANDIDATES+=("$SDK/cmdline-tools/latest/bin/sdkmanager")
+
+          for SM in "${CANDIDATES[@]}"; do
+            echo "::group::$SM"
+            yes | "$SM" --sdk_root="$SDK" --licenses > /dev/null 2>&1 || true
+            "$SM" --sdk_root="$SDK" --list 2>/dev/null | grep -E "platforms;android-3[5-9]" || true
+            for P in "platforms;android-37.0" "platforms;android-37"; do
+              yes | "$SM" --sdk_root="$SDK" "$P" || true
+              if ls -d "$SDK"/platforms/android-37* > /dev/null 2>&1; then
+                echo "OK: $P installed via $SM"
+                echo "::endgroup::"
+                exit 0
+              fi
+            done
+            echo "::endgroup::"
+          done
+          echo "::warning::platform 37 не поставилась через sdkmanager, дальше пробует сам AGP"
+          exit 0
+
       - name: Gradle (с кэшем)
         uses: gradle/actions/setup-gradle@v4
+
+      # Необязательно: фиксированный debug-ключ, чтобы новые сборки ставились
+      # поверх старых без удаления. Секрет DEBUG_KEYSTORE_B64 = base64 от debug.keystore.
+      - name: Pin debug keystore (если задан секрет)
+        env:
+          KS: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS" ]; then
+            mkdir -p ~/.android
+            echo "$KS" | base64 -d > ~/.android/debug.keystore
+            echo "Pinned debug keystore in use"
+          fi
+
       - name: Build
         run: |
           set -o pipefail
           if [ -f ./gradlew ]; then chmod +x ./gradlew; G=./gradlew; else G=gradle; fi
           $G ":${MODULE}:${GRADLE_TASK}" --stacktrace -Dorg.gradle.jvmargs=-Xmx4g 2>&1 | tee build.log
+
       - name: Collect APK
         run: |
-          APK=$(find . -path "*/build/outputs/apk/*" -name "*.apk" ! -name "*androidTest*" | head -n1)
-          test -n "$APK" || { echo "APK not found"; exit 1; }
+          APK=$(find . -path "*/build/outputs/apk/debug/*" -name "*.apk" | sort | head -n1)
+          if [ -z "$APK" ]; then
+            echo "APK not found. Всё, что лежит в outputs:"
+            find . -path "*/build/outputs/*" -type f | head -50
+            exit 1
+          fi
+          echo "Using: $APK"
           mkdir -p dist
           cp "$APK" "dist/${APK_NAME}"
           ls -lh dist
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: md3-agent-debug-${{ github.sha }}
           path: dist/${{ env.APK_NAME }}
+
       - name: Publish rolling release "latest"
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete latest --cleanup-tag --yes || true
-          gh release create latest "dist/${APK_NAME}" \
+          gh release delete latest --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+          gh release create latest "dist/${APK_NAME}" --repo "$GITHUB_REPOSITORY" \
             --title "Latest build" \
             --notes "Commit ${GITHUB_SHA::7}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}" \
             --prerelease --target "$GITHUB_SHA"
@@ -66,6 +133,7 @@ jobs:
             echo "### APK готов"
             echo "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/latest/${APK_NAME}"
           } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
